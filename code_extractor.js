@@ -51,8 +51,18 @@ const upload = multer({
 // ============== CORE CODE EXTRACTOR CLASS ==============
 
 class CodeExtractor {
-  constructor() {
+  constructor(options = {}) {
     this.reset();
+    this.options = {
+      trackAllGlobals: options.trackAllGlobals || false,
+      allowedGlobals: options.allowedGlobals || null, // null = track all
+      customDescriptions: options.descriptions || {},
+      dbPatterns: options.dbPatterns || [
+        { name: 'firebase', regex: /db\.ref\(['"]([^'"]+)['"]\)/g },
+        { name: 'fetch', regex: /fetch\(['"]([^'"]+)['"]\)/g },
+        { name: 'axios', regex: /axios\.(get|post|put|delete)\(['"]([^'"]+)['"]\)/g }
+      ]
+    };
   }
 
   reset() {
@@ -63,6 +73,7 @@ class CodeExtractor {
       globals: {},
       styles: {},
       dependencies: {},
+      frameworks: [],
       fileName: null,
       indexedAt: null
     };
@@ -70,26 +81,38 @@ class CodeExtractor {
     this.filePath = null;
   }
 
+  detectFrameworks(script) {
+    const frameworks = [];
+    const indicators = {
+      'firebase': ['db.ref', 'firebase.', 'firestore'],
+      'react': ['React.', 'createElement', 'useState', 'useEffect'],
+      'vue': ['Vue.', 'createApp', 'v-'],
+      'jquery': ['$.', 'jQuery'],
+      'axios': ['axios'],
+      'fetch': ['fetch(']
+    };
+    
+    for (const [fw, patterns] of Object.entries(indicators)) {
+      if (patterns.some(p => script.includes(p))) {
+        frameworks.push(fw);
+      }
+    }
+    return frameworks;
+  }
+
   indexFile(filepath) {
     this.filePath = filepath;
     this.rawContent = fs.readFileSync(filepath, 'utf8');
     const content = this.rawContent;
-    const lines = content.split('\n');
 
-    // Extract script section
-    const scriptMatch = content.match(/<script>([\s\S]*?)<\/script>/);
-    if (!scriptMatch) {
-      throw new Error('No script section found in HTML');
-    }
-
-    const script = scriptMatch[1];
-    const scriptLines = script.split('\n');
-
+    // Extract all script content (inline + external)
+    let script = this.extractAllScripts(content, path.dirname(filepath));
+    
     this.index.fileName = path.basename(filepath);
     this.index.indexedAt = new Date().toISOString();
+    this.index.frameworks = this.detectFrameworks(script);
 
-    // Build index
-    this.indexFunctions(script, scriptLines);
+    this.indexFunctions(script);
     this.indexEventHandlers(content);
     this.indexDOMElements(content);
     this.indexGlobals(script);
@@ -97,6 +120,28 @@ class CodeExtractor {
     this.buildDependencies();
 
     return this.getStats();
+  }
+
+  extractAllScripts(html, baseDir) {
+    let combinedScript = '';
+    
+    // Inline scripts
+    const inlineRegex = /<script>([\s\S]*?)<\/script>/g;
+    let match;
+    while ((match = inlineRegex.exec(html)) !== null) {
+      combinedScript += match[1] + '\n';
+    }
+    
+    // External scripts
+    const srcRegex = /<script[^>]+src=["']([^"']+)["']/g;
+    while ((match = srcRegex.exec(html)) !== null) {
+      const scriptPath = path.resolve(baseDir, match[1]);
+      if (fs.existsSync(scriptPath)) {
+        combinedScript += fs.readFileSync(scriptPath, 'utf8') + '\n';
+      }
+    }
+    
+    return combinedScript;
   }
 
   indexFunctions(script, lines) {
@@ -174,40 +219,57 @@ class CodeExtractor {
 
   extractDBAccess(code) {
     const paths = [];
-    const regex = /db\.ref\(['"]([^'"]+)['"]\)/g;
-    let match;
-    while ((match = regex.exec(code)) !== null) {
-      paths.push(match[1]);
+    
+    for (const pattern of this.options.dbPatterns) {
+      const regex = new RegExp(pattern.regex.source, 'g');
+      let match;
+      while ((match = regex.exec(code)) !== null) {
+        paths.push(`[${pattern.name}] ${match[1] || match[2] || match[0]}`);
+      }
     }
+    
     return [...new Set(paths)];
   }
 
   generateDescription(funcName, body) {
-    const descriptions = {
-      'showDay': 'Switch between timeline tabs (Sat/Sun/Mon), update active tab styling',
-      'renderTimeline': 'Render events grouped by time, sorted chronologically with timeline UI',
-      'showEventDetail': 'Open popup modal with event details and image carousel',
-      'updatePopupData': 'Refresh popup content with current event data from allEvents',
-      'saveEvent': 'Create new or update existing event in Firebase',
-      'deleteEvent': 'Delete event from Firebase with confirmation',
-      'openAddModal': 'Show modal for creating new event',
-      'openEditModal': 'Show modal for editing existing event with pre-filled data',
-      'hideModal': 'Close event creation/edit modal',
-      'uploadImagesDB': 'Compress and upload images as base64 to Firebase',
-      'compressImage': 'Compress image to base64 JPEG (max 800px, 70% quality)',
-      'deleteImage': 'Remove specific image from event.images array',
-      'renderCarousel': 'Render image carousel with navigation dots',
-      'renderThumbnails': 'Render thumbnail grid with delete buttons (admin only)',
-      'changeSlide': 'Navigate carousel slides (prev/next)',
-      'openZoom': 'Open full-screen zoom overlay for image',
-      'closeImagePopup': 'Close event detail popup and reset state',
-      'processDescription': 'Parse description text and extract/linkify Google Maps URLs',
-      'toggleAdmin': 'Toggle admin mode UI (edit/delete buttons)',
-      'login': 'Trigger Google OAuth login popup',
-      'logout': 'Sign out and reload page'
-    };
+    // 1. Check custom descriptions
+    if (this.options.customDescriptions[funcName]) {
+      return this.options.customDescriptions[funcName];
+    }
+    
+    // 2. Infer from code patterns (generic)
+    return this.inferDescription(funcName, body);
+  }
 
-    return descriptions[funcName] || this.inferDescription(funcName, body);
+  inferDescription(funcName, body) {
+    // Generic patterns that work for any project
+    const patterns = [
+      { regex: /db\.ref|collection\(|mongodb|mongoose/i, desc: 'Database operation' },
+      { regex: /fetch\(|axios|http|get\(|post\(/i, desc: 'HTTP/API request' },
+      { regex: /getElementById|querySelector|innerHTML/i, desc: 'DOM manipulation' },
+      { regex: /addEventListener|onclick|onchange/i, desc: 'Event handling' },
+      { regex: /createElement|appendChild|removeChild/i, desc: 'DOM element creation' },
+      { regex: /localStorage|sessionStorage|cookie/i, desc: 'Storage operation' },
+      { regex: /setTimeout|setInterval|requestAnimationFrame/i, desc: 'Timer/Animation' },
+      { regex: /JSON\.(parse|stringify)/i, desc: 'Data serialization' },
+      { regex: /map|filter|reduce|forEach/i, desc: 'Array manipulation' },
+      { regex: /classList|style\.|cssText/i, desc: 'CSS/styling' }
+    ];
+
+    for (const pattern of patterns) {
+      if (pattern.regex.test(body)) return pattern.desc;
+    }
+    
+    // Naming convention heuristics
+    if (funcName.startsWith('get') || funcName.startsWith('fetch')) return 'Data retrieval';
+    if (funcName.startsWith('set') || funcName.startsWith('update')) return 'Data update';
+    if (funcName.startsWith('create') || funcName.startsWith('init')) return 'Initialization';
+    if (funcName.startsWith('handle') || funcName.startsWith('on')) return 'Event handler';
+    if (funcName.startsWith('render') || funcName.startsWith('draw')) return 'Rendering';
+    if (funcName.startsWith('validate') || funcName.startsWith('check')) return 'Validation';
+    if (funcName.startsWith('format') || funcName.startsWith('parse')) return 'Data transformation';
+    
+    return 'Utility function';
   }
 
   inferDescription(funcName, body) {
@@ -276,13 +338,21 @@ class CodeExtractor {
   indexGlobals(script) {
     const globalRegex = /(?:let|const|var)\s+(\w+)\s*=/g;
     let match;
+    const builtIns = ['console', 'document', 'window', 'Math', 'Date', 'Array', 'Object', 'JSON'];
 
     while ((match = globalRegex.exec(script)) !== null) {
       const varName = match[1];
-      if (['firebaseConfig', 'db', 'auth', 'currentDay', 'allEvents', 'currentEventId', 'currentSlide'].includes(varName)) {
+      
+      // Skip if built-in or filtered out
+      if (builtIns.includes(varName)) continue;
+      
+      if (this.options.trackAllGlobals || 
+          (this.options.allowedGlobals && this.options.allowedGlobals.includes(varName)) ||
+          (!this.options.allowedGlobals && !varName.startsWith('_'))) {
+        
         this.index.globals[varName] = {
-          type: this.inferGlobalType(varName),
-          usage: 'Global state variable'
+          type: 'Variable',
+          usage: 'Global scope'
         };
       }
     }
