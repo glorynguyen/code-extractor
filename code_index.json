@@ -1,0 +1,782 @@
+{
+  "functions": {
+    "renderTimeline": {
+      "line": 28,
+      "body": "{\n            const container = document.getElementById('timeline-container');\n            const empty = document.getElementById('empty-state');\n            container.innerHTML = \"\";\n\n            const eventsArray = Object.keys(data).map(key => ({ id: key, ...data[key] }));\n            const filtered = eventsArray.filter(ev => ev.day === currentDay);\n\n            if (filtered.length === 0) {\n                empty.classList.remove('hidden');\n                return;\n            }\n            empty.classList.add('hidden');\n\n            const groups = filtered.reduce((acc, item) => {\n                if (!acc[item.time]) acc[item.time] = [];\n                acc[item.time].push(item);\n                return acc;\n            }, {});\n\n            const sortedTimes = Object.keys(groups).sort((a, b) => a.localeCompare(b));\n\n            sortedTimes.forEach(time => {\n                const items = groups[time];\n                container.innerHTML += `\n                <div class=\"relative\">\n                    <div class=\"absolute -left-[30px] top-1 w-5 h-5 bg-white border-4 border-green-500 rounded-full z-10 shadow-sm\"></div>\n                    <div class=\"flex justify-between items-center mb-2\">\n                        <span class=\"text-xs font-bold text-green-700 bg-green-100 px-2 py-1 rounded-lg\">${time}</span>\n                    </div>\n                    <div class=\"flex gap-3 overflow-x-auto pb-4 snap-x scrollbar-hide\">\n                        ${items.map((ev, index) => `\n                            <div onclick=\"showEventDetail('${ev.id}')\" \n                                class=\"w-full min-w-[90%] bg-white ${ev.images ? 'has-images' : ''} snap-start p-4 rounded-2xl shadow-sm border border-gray-100 relative cursor-pointer\">\n                                <div class=\"flex justify-between\">\n                                    <h4 class=\"font-bold text-gray-800\">${ev.title}</h4>\n                                    <div class=\"admin-only gap-2\">\n                                        <button onclick=\"event.stopPropagation(); openEditModal('${ev.id}')\" class=\"text-blue-500 text-[10px] font-bold\">SỬA</button>\n                                        <button onclick=\"event.stopPropagation(); deleteEvent('${ev.id}')\" class=\"text-red-400 text-[10px] font-bold\">XÓA</button>\n                                    </div>\n                                </div>\n                                <p class=\"text-xs text-gray-500 mt-1 line-clamp-2\">${ev.desc || ''}</p>\n                            </div>\n                        `).join('')}\n                    </div>\n                </div>`;\n            });\n        }",
+      "calls": [
+        "getElementById",
+        "keys",
+        "map",
+        "filter",
+        "remove",
+        "add",
+        "reduce",
+        "push",
+        "sort",
+        "localeCompare",
+        "forEach",
+        "showEventDetail",
+        "stopPropagation",
+        "openEditModal",
+        "deleteEvent",
+        "join"
+      ],
+      "domAccess": [
+        "timeline-container",
+        "empty-state"
+      ],
+      "dbAccess": [],
+      "description": "Render events grouped by time, sorted chronologically with timeline UI"
+    },
+    "compressImage": {
+      "line": 80,
+      "body": "{\n            return new Promise((resolve) => {\n                const reader = new FileReader();\n                reader.readAsDataURL(file);\n                reader.onload = (event) => {\n                    const img = new Image();\n                    img.src = event.target.result;\n                    img.onload = () => {\n                        const canvas = document.createElement('canvas');\n                        const MAX_WIDTH = 800; // Giới hạn chiều rộng để giảm dung lượng\n                        let width = img.width;\n                        let height = img.height;\n\n                        if (width > MAX_WIDTH) {\n                            height *= MAX_WIDTH / width;\n                            width = MAX_WIDTH;\n                        }\n                        canvas.width = width;\n                        canvas.height = height;\n                        const ctx = canvas.getContext('2d');\n                        ctx.drawImage(img, 0, 0, width, height);\n                        // Xuất ra base64 dạng jpeg chất lượng 0.7 cho nhẹ\n                        resolve(canvas.toDataURL('image/jpeg', 0.7));\n                    };\n                };\n            });\n        }",
+      "calls": [
+        "Promise",
+        "FileReader",
+        "readAsDataURL",
+        "Image",
+        "createElement",
+        "getContext",
+        "drawImage",
+        "resolve",
+        "toDataURL"
+      ],
+      "domAccess": [],
+      "dbAccess": [],
+      "description": "Compress image to base64 JPEG (max 800px, 70% quality)"
+    },
+    "uploadImagesDB": {
+      "line": 108,
+      "body": "{\n            const files = document.getElementById('popup-image-upload').files;\n            if (files.length === 0) return alert('Chọn ảnh đã Vinh ơi!');\n\n            const progressDiv = document.getElementById('upload-progress');\n            const progressFill = document.getElementById('progress-fill');\n            const progressText = document.getElementById('progress-text');\n\n            progressDiv.classList.add('active');\n\n            const ev = allEvents[currentEventId];\n            const existingImages = ev.images || [];\n            const newBase64Images = [];\n\n            for (let i = 0; i < files.length; i++) {\n                progressText.textContent = `Đang nén ảnh ${i + 1}/${files.length}...`;\n                progressFill.style.width = `${((i + 1) / files.length) * 100}%`;\n                const base64 = await compressImage(files[i]);\n                newBase64Images.push(base64);\n            }\n\n            const updatedImages = [...existingImages, ...newBase64Images];\n\n            try {\n                await db.ref(`trips/dalat/timeline/${currentEventId}`).update({ images: updatedImages });\n                document.getElementById('popup-image-upload').value = \"\";\n                progressDiv.classList.remove('active');\n                alert('✅ Đã lưu ảnh vào DB!');\n            } catch (e) {\n                alert('Lỗi: Có thể do ảnh quá nặng, hãy thử tải ít ảnh hơn.');\n                console.error(e);\n            }\n        }",
+      "calls": [
+        "getElementById",
+        "alert",
+        "add",
+        "compressImage",
+        "push",
+        "ref",
+        "update",
+        "remove",
+        "catch",
+        "error"
+      ],
+      "domAccess": [
+        "popup-image-upload",
+        "upload-progress",
+        "progress-fill",
+        "progress-text"
+      ],
+      "dbAccess": [],
+      "description": "Compress and upload images as base64 to Firebase"
+    },
+    "deleteImage": {
+      "line": 142,
+      "body": "{\n            if (!confirm('Xóa ảnh này?')) return;\n            const images = allEvents[currentEventId].images;\n            images.splice(index, 1);\n            db.ref(`trips/dalat/timeline/${currentEventId}`).update({\n                images: images.length > 0 ? images : null\n            });\n        }",
+      "calls": [
+        "confirm",
+        "splice",
+        "ref",
+        "update"
+      ],
+      "domAccess": [],
+      "dbAccess": [],
+      "description": "Remove specific image from event.images array"
+    },
+    "showEventDetail": {
+      "line": 152,
+      "body": "{\n            currentEventId = id;\n            currentSlide = 0;\n            updatePopupData();\n            document.getElementById('image-popup').style.display = 'flex';\n        }",
+      "calls": [
+        "updatePopupData",
+        "getElementById"
+      ],
+      "domAccess": [
+        "image-popup"
+      ],
+      "dbAccess": [],
+      "description": "Open popup modal with event details and image carousel"
+    },
+    "updatePopupData": {
+      "line": 159,
+      "body": "{\n            const ev = allEvents[currentEventId];\n            if (!ev) return closeImagePopup();\n\n            document.getElementById('popup-title').textContent = ev.title;\n            document.getElementById('popup-time').textContent = `🕐 ${ev.time}`;\n            const descContainer = document.getElementById('popup-desc');\n            descContainer.innerHTML = processDescription(ev.desc || '');\n\n            const images = ev.images || [];\n            if (images.length > 0) {\n                document.getElementById('carousel-container').style.display = 'block';\n                document.getElementById('no-images').style.display = 'none';\n                renderCarousel(images);\n                renderThumbnails(images);\n            } else {\n                document.getElementById('carousel-container').style.display = 'none';\n                document.getElementById('no-images').style.display = 'block';\n                document.getElementById('thumbnail-section').style.display = 'none';\n            }\n        }",
+      "calls": [
+        "closeImagePopup",
+        "getElementById",
+        "processDescription",
+        "renderCarousel",
+        "renderThumbnails"
+      ],
+      "domAccess": [
+        "popup-title",
+        "popup-time",
+        "popup-desc",
+        "carousel-container",
+        "no-images",
+        "thumbnail-section"
+      ],
+      "dbAccess": [],
+      "description": "Refresh popup content with current event data from allEvents"
+    },
+    "renderCarousel": {
+      "line": 181,
+      "body": "{\n            const container = document.getElementById('carousel-images');\n            const dots = document.getElementById('carousel-dots');\n            container.innerHTML = images.map((src, i) => `\n                    <img src=\"${src}\" \n                        onclick=\"openZoom('${src}')\" \n                        class=\"carousel-image cursor-zoom-in ${i === currentSlide ? 'active' : ''}\">\n                `).join('');\n\n                        dots.innerHTML = images.map((_, i) => `\n                    <div class=\"carousel-dot ${i === currentSlide ? 'active' : ''}\" onclick=\"currentSlide=${i};updatePopupData()\"></div>\n                `).join('');\n        }",
+      "calls": [
+        "getElementById",
+        "map",
+        "openZoom",
+        "join",
+        "updatePopupData"
+      ],
+      "domAccess": [
+        "carousel-images",
+        "carousel-dots"
+      ],
+      "dbAccess": [],
+      "description": "Render image carousel with navigation dots"
+    },
+    "renderThumbnails": {
+      "line": 195,
+      "body": "{\n            const section = document.getElementById('thumbnail-section');\n            const grid = document.getElementById('thumbnail-grid');\n            section.style.display = 'block';\n            grid.innerHTML = images.map((src, i) => `\n                <div class=\"thumbnail-item\">\n                    <img src=\"${src}\">\n                    <button class=\"thumbnail-delete\" onclick=\"deleteImage(${i})\">×</button>\n                </div>\n            `).join('');\n        }",
+      "calls": [
+        "getElementById",
+        "map",
+        "deleteImage",
+        "join"
+      ],
+      "domAccess": [
+        "thumbnail-section",
+        "thumbnail-grid"
+      ],
+      "dbAccess": [],
+      "description": "Render thumbnail grid with delete buttons (admin only)"
+    },
+    "changeSlide": {
+      "line": 207,
+      "body": "{\n            const len = (allEvents[currentEventId].images || []).length;\n            if (len === 0) return;\n            currentSlide = (currentSlide + n + len) % len;\n            updatePopupData();\n        }",
+      "calls": [
+        "updatePopupData"
+      ],
+      "domAccess": [],
+      "dbAccess": [],
+      "description": "Navigate carousel slides (prev/next)"
+    },
+    "closeImagePopup": {
+      "line": 214,
+      "body": "{\n            if (e && e.target.id !== 'image-popup') return;\n            document.getElementById('image-popup').style.display = 'none';\n            currentEventId = null;\n        }",
+      "calls": [
+        "getElementById"
+      ],
+      "domAccess": [
+        "image-popup"
+      ],
+      "dbAccess": [],
+      "description": "Close event detail popup and reset state"
+    },
+    "showDay": {
+      "line": 221,
+      "body": "{\n            currentDay = day;\n            document.querySelectorAll('[id^=\"tab\"]').forEach(el => el.classList.remove('tab-active'));\n            document.getElementById('tab' + day).classList.add('tab-active');\n            renderTimeline(allEvents);\n        }",
+      "calls": [
+        "querySelectorAll",
+        "forEach",
+        "remove",
+        "getElementById",
+        "add",
+        "renderTimeline"
+      ],
+      "domAccess": [],
+      "dbAccess": [],
+      "description": "Switch between timeline tabs (Sat/Sun/Mon), update active tab styling"
+    },
+    "openAddModal": {
+      "line": 228,
+      "body": "{\n            document.getElementById('modal-title').innerText = \"➕ Thêm hoạt động\";\n            document.getElementById('edit-id').value = \"\";\n            document.getElementById('input-time').value = \"\";\n            document.getElementById('input-title').value = \"\";\n            document.getElementById('input-desc').value = \"\";\n            document.getElementById('add-modal').classList.remove('hidden');\n        }",
+      "calls": [
+        "getElementById",
+        "remove"
+      ],
+      "domAccess": [
+        "modal-title",
+        "edit-id",
+        "input-time",
+        "input-title",
+        "input-desc",
+        "add-modal"
+      ],
+      "dbAccess": [],
+      "description": "Show modal for creating new event"
+    },
+    "openEditModal": {
+      "line": 237,
+      "body": "{\n            const ev = allEvents[id];\n            document.getElementById('modal-title').innerText = \"📝 Sửa hoạt động\";\n            document.getElementById('edit-id').value = id;\n            document.getElementById('input-day').value = ev.day;\n            document.getElementById('input-time').value = ev.time;\n            document.getElementById('input-title').value = ev.title;\n            document.getElementById('input-desc').value = ev.desc || \"\";\n            document.getElementById('add-modal').classList.remove('hidden');\n        }",
+      "calls": [
+        "getElementById",
+        "remove"
+      ],
+      "domAccess": [
+        "modal-title",
+        "edit-id",
+        "input-day",
+        "input-time",
+        "input-title",
+        "input-desc",
+        "add-modal"
+      ],
+      "dbAccess": [],
+      "description": "Show modal for editing existing event with pre-filled data"
+    },
+    "hideModal": {
+      "line": 248,
+      "body": "{ document.getElementById('add-modal').classList.add('hidden'); }",
+      "calls": [
+        "getElementById",
+        "add"
+      ],
+      "domAccess": [
+        "add-modal"
+      ],
+      "dbAccess": [],
+      "description": "Close event creation/edit modal"
+    },
+    "saveEvent": {
+      "line": 250,
+      "body": "{\n            const id = document.getElementById('edit-id').value;\n            const data = {\n                day: document.getElementById('input-day').value,\n                time: document.getElementById('input-time').value,\n                title: document.getElementById('input-title').value,\n                desc: document.getElementById('input-desc').value\n            };\n            if (id) db.ref(`trips/dalat/timeline/${id}`).update(data).then(hideModal);\n            else db.ref('trips/dalat/timeline').push(data).then(hideModal);\n        }",
+      "calls": [
+        "getElementById",
+        "ref",
+        "update",
+        "then",
+        "push"
+      ],
+      "domAccess": [
+        "edit-id",
+        "input-day",
+        "input-time",
+        "input-title",
+        "input-desc"
+      ],
+      "dbAccess": [
+        "trips/dalat/timeline"
+      ],
+      "description": "Create new or update existing event in Firebase"
+    },
+    "deleteEvent": {
+      "line": 262,
+      "body": "{\n            if (confirm(\"Xóa mốc này hả Vinh?\")) db.ref(`trips/dalat/timeline/${id}`).remove();\n        }",
+      "calls": [
+        "confirm",
+        "ref",
+        "remove"
+      ],
+      "domAccess": [],
+      "dbAccess": [],
+      "description": "Delete event from Firebase with confirmation"
+    },
+    "toggleAdmin": {
+      "line": 266,
+      "body": "{\n            document.body.classList.toggle('is-admin');\n            \n            const btn = document.querySelector('#admin-tools button'); \n            if (!btn) return;\n\n            const isAdmin = document.body.classList.contains('is-admin');\n\n            if (isAdmin) {\n                btn.innerText = \"✅ Editing\";\n                btn.classList.replace('bg-yellow-400', 'bg-green-700');\n                btn.classList.replace('text-green-900', 'text-white');\n            } else {\n                btn.innerText = \"🛠️ Edit Mode\";\n                btn.classList.replace('bg-green-700', 'bg-yellow-400');\n                btn.classList.replace('text-white', 'text-green-900');\n            }\n        }",
+      "calls": [
+        "toggle",
+        "querySelector",
+        "contains",
+        "replace"
+      ],
+      "domAccess": [],
+      "dbAccess": [],
+      "description": "Toggle admin mode UI (edit/delete buttons)"
+    },
+    "login": {
+      "line": 285,
+      "body": "{ auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()); }",
+      "calls": [
+        "signInWithPopup",
+        "GoogleAuthProvider"
+      ],
+      "domAccess": [],
+      "dbAccess": [],
+      "description": "Trigger Google OAuth login popup"
+    },
+    "logout": {
+      "line": 286,
+      "body": "{ auth.signOut().then(() => location.reload()); }",
+      "calls": [
+        "signOut",
+        "then",
+        "reload"
+      ],
+      "domAccess": [],
+      "dbAccess": [],
+      "description": "Sign out and reload page"
+    },
+    "processDescription": {
+      "line": 292,
+      "body": "{\n            if (!desc) return '';\n            let text = desc;\n            let mapLink = \"\";\n            const urlRegex = /(https?:\\/\\/[^\\s]+)/g;\n            const matches = text.match(urlRegex);\n\n            if (matches) {\n                mapLink = matches[0];\n                text = text.replace(mapLink, \"\").trim();\n            }\n\n            return `\n                <p class=\"text-sm text-gray-600 leading-relaxed\">${text}</p>\n                ${mapLink ? `\n                    <a href=\"${mapLink}\" target=\"_blank\" class=\"mt-4 inline-flex items-center justify-center gap-2 w-full font-bold text-blue-600 bg-blue-50 py-3 rounded-xl border border-blue-100 shadow-sm\">\n                        📍 Xem vị trí trên Bản đồ\n                    </a>\n                ` : ''}\n            `;\n        }",
+      "calls": [
+        "match",
+        "replace",
+        "trim"
+      ],
+      "domAccess": [],
+      "dbAccess": [],
+      "description": "Parse description text and extract/linkify Google Maps URLs"
+    },
+    "openZoom": {
+      "line": 314,
+      "body": "{\n            const overlay = document.getElementById('zoom-overlay');\n            const zoomImg = document.getElementById('zoom-img');\n            zoomImg.src = src;\n            overlay.classList.remove('hidden');\n            \n            // Tùy chọn: Reset zoom khi mở\n            zoomImg.style.transform = 'scale(1)';\n        }",
+      "calls": [
+        "getElementById",
+        "remove",
+        "scale"
+      ],
+      "domAccess": [
+        "zoom-overlay",
+        "zoom-img"
+      ],
+      "dbAccess": [],
+      "description": "Open full-screen zoom overlay for image"
+    }
+  },
+  "eventHandlers": {
+    "login()": [
+      {
+        "type": "onclick",
+        "context": "<div class=\"flex gap-2\">"
+      }
+    ],
+    "toggleAdmin()": [
+      {
+        "type": "onclick",
+        "context": "<div id=\"admin-tools\" class=\"gap-2 items-center\">"
+      }
+    ],
+    "openAddModal()": [
+      {
+        "type": "onclick",
+        "context": "unknown"
+      }
+    ],
+    "logout()": [
+      {
+        "type": "onclick",
+        "context": "<button onclick=\"logout()\" class=\"text-xs bg-red-500/50 p-1 rounded-full\">"
+      }
+    ],
+    "showDay(": [
+      {
+        "type": "onclick",
+        "context": "<button onclick=\"showDay('Sat')\" id=\"tabSat\" class=\"py-3 px-4 text-sm tab-active\">"
+      },
+      {
+        "type": "onclick",
+        "context": "<button onclick=\"showDay('Sun')\" id=\"tabSun\" class=\"py-3 px-4 text-sm\">"
+      },
+      {
+        "type": "onclick",
+        "context": "<button onclick=\"showDay('Mon')\" id=\"tabMon\" class=\"py-3 px-4 text-sm\">"
+      }
+    ],
+    "hideModal()": [
+      {
+        "type": "onclick",
+        "context": "<button onclick=\"hideModal()\" class=\"flex-1 py-3 text-gray-500 font-bold\">"
+      }
+    ],
+    "saveEvent()": [
+      {
+        "type": "onclick",
+        "context": "unknown"
+      }
+    ],
+    "closeImagePopup(event)": [
+      {
+        "type": "onclick",
+        "context": "<div id=\"image-popup\" class=\"image-popup\" onclick=\"closeImagePopup(event)\">"
+      }
+    ],
+    "event.stopPropagation()": [
+      {
+        "type": "onclick",
+        "context": "<div class=\"image-popup-content\" onclick=\"event.stopPropagation()\">"
+      },
+      {
+        "type": "onclick",
+        "context": "unknown"
+      }
+    ],
+    "changeSlide(-1)": [
+      {
+        "type": "onclick",
+        "context": "<button class=\"carousel-btn prev\" onclick=\"changeSlide(-1)\">"
+      }
+    ],
+    "changeSlide(1)": [
+      {
+        "type": "onclick",
+        "context": "<button class=\"carousel-btn next\" onclick=\"changeSlide(1)\">"
+      }
+    ],
+    "uploadImagesDB()": [
+      {
+        "type": "onclick",
+        "context": "unknown"
+      }
+    ],
+    "closeImagePopup()": [
+      {
+        "type": "onclick",
+        "context": "unknown"
+      }
+    ],
+    "this.classList.add(": [
+      {
+        "type": "onclick",
+        "context": "unknown"
+      }
+    ],
+    "showEventDetail(": [
+      {
+        "type": "onclick",
+        "context": "unknown"
+      }
+    ],
+    "event.stopPropagation(); openEditModal(": [
+      {
+        "type": "onclick",
+        "context": "<div class=\"admin-only gap-2\">"
+      }
+    ],
+    "event.stopPropagation(); deleteEvent(": [
+      {
+        "type": "onclick",
+        "context": "unknown"
+      }
+    ],
+    "openZoom(": [
+      {
+        "type": "onclick",
+        "context": "unknown"
+      }
+    ],
+    "currentSlide=${i};updatePopupData()": [
+      {
+        "type": "onclick",
+        "context": "<div class=\"carousel-dot ${i === currentSlide ? 'active' : ''}\" onclick=\"currentSlide=${i};updatePopupData()\">"
+      }
+    ],
+    "deleteImage(${i})": [
+      {
+        "type": "onclick",
+        "context": "<button class=\"thumbnail-delete\" onclick=\"deleteImage(${i})\">"
+      }
+    ]
+  },
+  "domElements": {
+    "btn-login": {
+      "tag": "div",
+      "purpose": "Button"
+    },
+    "admin-tools": {
+      "tag": "button",
+      "purpose": "UI element"
+    },
+    "tabSat": {
+      "tag": "button",
+      "purpose": "Tab navigation"
+    },
+    "tabSun": {
+      "tag": "button",
+      "purpose": "Tab navigation"
+    },
+    "tabMon": {
+      "tag": "div",
+      "purpose": "Tab navigation"
+    },
+    "timeline-container": {
+      "tag": "div",
+      "purpose": "UI element"
+    },
+    "empty-state": {
+      "tag": "p",
+      "purpose": "UI element"
+    },
+    "add-modal": {
+      "tag": "div",
+      "purpose": "Modal dialog"
+    },
+    "modal-title": {
+      "tag": "input",
+      "purpose": "Modal dialog"
+    },
+    "edit-id": {
+      "tag": "div",
+      "purpose": "UI element"
+    },
+    "input-day": {
+      "tag": "option",
+      "purpose": "Form input field"
+    },
+    "input-time": {
+      "tag": "input",
+      "purpose": "Form input field"
+    },
+    "input-title": {
+      "tag": "textarea",
+      "purpose": "Form input field"
+    },
+    "input-desc": {
+      "tag": "div",
+      "purpose": "Form input field"
+    },
+    "btn-save": {
+      "tag": "unknown",
+      "purpose": "Button"
+    },
+    "image-popup": {
+      "tag": "div",
+      "purpose": "Popup overlay"
+    },
+    "popup-title": {
+      "tag": "p",
+      "purpose": "Popup overlay"
+    },
+    "popup-time": {
+      "tag": "div",
+      "purpose": "Popup overlay"
+    },
+    "carousel-container": {
+      "tag": "div",
+      "purpose": "Image carousel"
+    },
+    "carousel-images": {
+      "tag": "button",
+      "purpose": "Image carousel"
+    },
+    "carousel-dots": {
+      "tag": "div",
+      "purpose": "Image carousel"
+    },
+    "no-images": {
+      "tag": "p",
+      "purpose": "UI element"
+    },
+    "popup-desc": {
+      "tag": "div",
+      "purpose": "Popup overlay"
+    },
+    "upload-section": {
+      "tag": "label",
+      "purpose": "File upload"
+    },
+    "popup-image-upload": {
+      "tag": "div",
+      "purpose": "Popup overlay"
+    },
+    "upload-progress": {
+      "tag": "div",
+      "purpose": "File upload"
+    },
+    "progress-fill": {
+      "tag": "p",
+      "purpose": "Upload progress indicator"
+    },
+    "progress-text": {
+      "tag": "button",
+      "purpose": "Upload progress indicator"
+    },
+    "thumbnail-section": {
+      "tag": "p",
+      "purpose": "Image thumbnail"
+    },
+    "thumbnail-grid": {
+      "tag": "button",
+      "purpose": "Image thumbnail"
+    },
+    "zoom-overlay": {
+      "tag": "button",
+      "purpose": "UI element"
+    },
+    "zoom-img": {
+      "tag": "script",
+      "purpose": "UI element"
+    }
+  },
+  "globals": {
+    "firebaseConfig": {
+      "type": "Object - Firebase configuration",
+      "usage": "Global state variable"
+    },
+    "db": {
+      "type": "Firebase Database instance",
+      "usage": "Global state variable"
+    },
+    "auth": {
+      "type": "Firebase Auth instance",
+      "usage": "Global state variable"
+    },
+    "currentDay": {
+      "type": "String - Active day tab (Sat/Sun/Mon)",
+      "usage": "Global state variable"
+    },
+    "allEvents": {
+      "type": "Object - All timeline events from Firebase",
+      "usage": "Global state variable"
+    },
+    "currentEventId": {
+      "type": "String - Currently viewed event ID",
+      "usage": "Global state variable"
+    },
+    "currentSlide": {
+      "type": "Number - Active carousel slide index",
+      "usage": "Global state variable"
+    }
+  },
+  "styles": {
+    "scrollbar-hide": {
+      "purpose": "UI styling"
+    },
+    "admin-only": {
+      "purpose": "Admin-only UI element"
+    },
+    "tab-active": {
+      "purpose": "Tab navigation"
+    },
+    "image-popup": {
+      "purpose": "Popup modal styling"
+    },
+    "image-popup-content": {
+      "purpose": "Popup modal styling"
+    },
+    "carousel-container": {
+      "purpose": "Image carousel styling"
+    },
+    "carousel-image": {
+      "purpose": "Image carousel styling"
+    },
+    "active": {
+      "purpose": "UI styling"
+    },
+    "carousel-btn": {
+      "purpose": "Image carousel styling"
+    },
+    "prev": {
+      "purpose": "UI styling"
+    },
+    "next": {
+      "purpose": "UI styling"
+    },
+    "carousel-dots": {
+      "purpose": "Image carousel styling"
+    },
+    "carousel-dot": {
+      "purpose": "Image carousel styling"
+    },
+    "thumbnail-grid": {
+      "purpose": "Thumbnail grid styling"
+    },
+    "thumbnail-item": {
+      "purpose": "Thumbnail grid styling"
+    },
+    "thumbnail-delete": {
+      "purpose": "Thumbnail grid styling"
+    },
+    "upload-progress": {
+      "purpose": "Upload progress bar"
+    },
+    "progress-bar": {
+      "purpose": "Upload progress bar"
+    },
+    "progress-fill": {
+      "purpose": "Upload progress bar"
+    }
+  },
+  "dependencies": {
+    "renderTimeline": [
+      "showEventDetail",
+      "openEditModal",
+      "deleteEvent",
+      "DOM:timeline-container",
+      "DOM:empty-state"
+    ],
+    "compressImage": [],
+    "uploadImagesDB": [
+      "compressImage",
+      "DOM:popup-image-upload",
+      "DOM:upload-progress",
+      "DOM:progress-fill",
+      "DOM:progress-text"
+    ],
+    "deleteImage": [],
+    "showEventDetail": [
+      "updatePopupData",
+      "DOM:image-popup"
+    ],
+    "updatePopupData": [
+      "closeImagePopup",
+      "processDescription",
+      "renderCarousel",
+      "renderThumbnails",
+      "DOM:popup-title",
+      "DOM:popup-time",
+      "DOM:popup-desc",
+      "DOM:carousel-container",
+      "DOM:no-images",
+      "DOM:thumbnail-section"
+    ],
+    "renderCarousel": [
+      "openZoom",
+      "updatePopupData",
+      "DOM:carousel-images",
+      "DOM:carousel-dots"
+    ],
+    "renderThumbnails": [
+      "deleteImage",
+      "DOM:thumbnail-section",
+      "DOM:thumbnail-grid"
+    ],
+    "changeSlide": [
+      "updatePopupData"
+    ],
+    "closeImagePopup": [
+      "DOM:image-popup"
+    ],
+    "showDay": [
+      "renderTimeline"
+    ],
+    "openAddModal": [
+      "DOM:modal-title",
+      "DOM:edit-id",
+      "DOM:input-time",
+      "DOM:input-title",
+      "DOM:input-desc",
+      "DOM:add-modal"
+    ],
+    "openEditModal": [
+      "DOM:modal-title",
+      "DOM:edit-id",
+      "DOM:input-day",
+      "DOM:input-time",
+      "DOM:input-title",
+      "DOM:input-desc",
+      "DOM:add-modal"
+    ],
+    "hideModal": [
+      "DOM:add-modal"
+    ],
+    "saveEvent": [
+      "DOM:edit-id",
+      "DOM:input-day",
+      "DOM:input-time",
+      "DOM:input-title",
+      "DOM:input-desc",
+      "DB:trips/dalat/timeline"
+    ],
+    "deleteEvent": [],
+    "toggleAdmin": [],
+    "login": [],
+    "logout": [],
+    "processDescription": [],
+    "openZoom": [
+      "DOM:zoom-overlay",
+      "DOM:zoom-img"
+    ]
+  }
+}
