@@ -1,0 +1,16 @@
+{
+  "name": "code-extractor",
+  "version": "1.0.0",
+  "description": "A tool that intelligently indexes your HTML/JavaScript code and extracts relevant sections for debugging or LLM context.",
+  "main": "code_extractor.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "express": "^5.2.1",
+    "multer": "^2.0.2",
+    "uuid": "^13.0.0"
+  }
+}

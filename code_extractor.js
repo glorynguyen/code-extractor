@@ -1,550 +1,1317 @@
 #!/usr/bin/env node
 
 /**
- * Smart Code Extractor for Dalat Timeline App
+ * Smart Code Extractor - Web Edition
  * 
  * Usage:
- *   node code_extractor.js index timeline.html          # Create index
- *   node code_extractor.js extract "upload images bug"  # Extract relevant code
- *   node code_extractor.js function uploadImagesDB      # Get specific function
+ *   node code_extractor.js              # Start web server on port 3000
+ *   node code_extractor.js --port 8080  # Start on custom port
  */
 
+const express = require('express');
+const multer = require('multer');
 const fs = require('fs');
+const path = require('path');
+const { v4: uuidv4 } = require('uuid');
+
+// Configuration
+const PORT = process.argv.includes('--port')
+  ? parseInt(process.argv[process.argv.indexOf('--port') + 1])
+  : 3000;
+const UPLOAD_DIR = path.join(__dirname, 'uploads');
+const TEMP_DIR = path.join(__dirname, 'temp');
+
+// Ensure directories exist
+[UPLOAD_DIR, TEMP_DIR].forEach(dir => {
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+});
+
+// Session storage (in production, use Redis or database)
+const sessions = new Map();
+
+// Multer config for file uploads
+const storage = multer.diskStorage({
+  destination: UPLOAD_DIR,
+  filename: (req, file, cb) => {
+    cb(null, `${uuidv4()}-${file.originalname}`);
+  }
+});
+const upload = multer({
+  storage,
+  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB limit
+  fileFilter: (req, file, cb) => {
+    if (file.mimetype === 'text/html' || file.originalname.endsWith('.html')) {
+      cb(null, true);
+    } else {
+      cb(new Error('Only HTML files allowed'));
+    }
+  }
+});
+
+// ============== CORE CODE EXTRACTOR CLASS ==============
 
 class CodeExtractor {
-    constructor() {
-        this.index = {
-            functions: {},
-            eventHandlers: {},
-            domElements: {},
-            globals: {},
-            styles: {},
-            dependencies: {}
+  constructor() {
+    this.reset();
+  }
+
+  reset() {
+    this.index = {
+      functions: {},
+      eventHandlers: {},
+      domElements: {},
+      globals: {},
+      styles: {},
+      dependencies: {},
+      fileName: null,
+      indexedAt: null
+    };
+    this.rawContent = null;
+    this.filePath = null;
+  }
+
+  indexFile(filepath) {
+    this.filePath = filepath;
+    this.rawContent = fs.readFileSync(filepath, 'utf8');
+    const content = this.rawContent;
+    const lines = content.split('\n');
+
+    // Extract script section
+    const scriptMatch = content.match(/<script>([\s\S]*?)<\/script>/);
+    if (!scriptMatch) {
+      throw new Error('No script section found in HTML');
+    }
+
+    const script = scriptMatch[1];
+    const scriptLines = script.split('\n');
+
+    this.index.fileName = path.basename(filepath);
+    this.index.indexedAt = new Date().toISOString();
+
+    // Build index
+    this.indexFunctions(script, scriptLines);
+    this.indexEventHandlers(content);
+    this.indexDOMElements(content);
+    this.indexGlobals(script);
+    this.indexStyles(content);
+    this.buildDependencies();
+
+    return this.getStats();
+  }
+
+  indexFunctions(script, lines) {
+    const funcRegex = /(?:async\s+)?function\s+(\w+)\s*\([^)]*\)\s*{/g;
+    let match;
+
+    while ((match = funcRegex.exec(script)) !== null) {
+      const funcName = match[1];
+      const startPos = match.index;
+      const body = this.extractFunctionBody(script, startPos);
+      const lineNum = script.substring(0, startPos).split('\n').length;
+
+      this.index.functions[funcName] = {
+        line: lineNum,
+        body: body,
+        calls: this.extractFunctionCalls(body),
+        domAccess: this.extractDOMAccess(body),
+        dbAccess: this.extractDBAccess(body),
+        description: this.generateDescription(funcName, body),
+        snippet: this.extractSnippet(script, startPos, body)
+      };
+    }
+  }
+
+  extractFunctionBody(script, startPos) {
+    let braceCount = 0;
+    let inFunction = false;
+    let body = '';
+
+    for (let i = startPos; i < script.length; i++) {
+      const char = script[i];
+      if (char === '{') {
+        braceCount++;
+        inFunction = true;
+      }
+      if (inFunction) body += char;
+      if (char === '}') {
+        braceCount--;
+        if (braceCount === 0) break;
+      }
+    }
+    return body;
+  }
+
+  extractSnippet(script, startPos, body) {
+    const funcStart = Math.max(0, startPos - 50);
+    const funcEnd = startPos + body.length + 50;
+    return script.substring(funcStart, funcEnd);
+  }
+
+  extractFunctionCalls(code) {
+    const calls = [];
+    const regex = /(\w+)\s*\(/g;
+    let match;
+    const keywords = ['if', 'for', 'while', 'switch', 'return', 'console', 'Object', 'Array', 'Math', 'JSON', 'Date', 'parseInt', 'parseFloat'];
+
+    while ((match = regex.exec(code)) !== null) {
+      const funcName = match[1];
+      if (!keywords.includes(funcName)) {
+        calls.push(funcName);
+      }
+    }
+    return [...new Set(calls)];
+  }
+
+  extractDOMAccess(code) {
+    const elements = [];
+    const regex = /getElementById\(['"]([^'"]+)['"]\)/g;
+    let match;
+    while ((match = regex.exec(code)) !== null) {
+      elements.push(match[1]);
+    }
+    return [...new Set(elements)];
+  }
+
+  extractDBAccess(code) {
+    const paths = [];
+    const regex = /db\.ref\(['"]([^'"]+)['"]\)/g;
+    let match;
+    while ((match = regex.exec(code)) !== null) {
+      paths.push(match[1]);
+    }
+    return [...new Set(paths)];
+  }
+
+  generateDescription(funcName, body) {
+    const descriptions = {
+      'showDay': 'Switch between timeline tabs (Sat/Sun/Mon), update active tab styling',
+      'renderTimeline': 'Render events grouped by time, sorted chronologically with timeline UI',
+      'showEventDetail': 'Open popup modal with event details and image carousel',
+      'updatePopupData': 'Refresh popup content with current event data from allEvents',
+      'saveEvent': 'Create new or update existing event in Firebase',
+      'deleteEvent': 'Delete event from Firebase with confirmation',
+      'openAddModal': 'Show modal for creating new event',
+      'openEditModal': 'Show modal for editing existing event with pre-filled data',
+      'hideModal': 'Close event creation/edit modal',
+      'uploadImagesDB': 'Compress and upload images as base64 to Firebase',
+      'compressImage': 'Compress image to base64 JPEG (max 800px, 70% quality)',
+      'deleteImage': 'Remove specific image from event.images array',
+      'renderCarousel': 'Render image carousel with navigation dots',
+      'renderThumbnails': 'Render thumbnail grid with delete buttons (admin only)',
+      'changeSlide': 'Navigate carousel slides (prev/next)',
+      'openZoom': 'Open full-screen zoom overlay for image',
+      'closeImagePopup': 'Close event detail popup and reset state',
+      'processDescription': 'Parse description text and extract/linkify Google Maps URLs',
+      'toggleAdmin': 'Toggle admin mode UI (edit/delete buttons)',
+      'login': 'Trigger Google OAuth login popup',
+      'logout': 'Sign out and reload page'
+    };
+
+    return descriptions[funcName] || this.inferDescription(funcName, body);
+  }
+
+  inferDescription(funcName, body) {
+    if (body.includes('db.ref') && body.includes('.push(')) return 'Creates new database entry';
+    if (body.includes('db.ref') && body.includes('.update(')) return 'Updates database entry';
+    if (body.includes('db.ref') && body.includes('.remove(')) return 'Deletes database entry';
+    if (body.includes('getElementById')) return 'DOM manipulation function';
+    if (body.includes('classList')) return 'UI state management';
+    if (body.includes('addEventListener')) return 'Event handler setup';
+    return 'Helper function';
+  }
+
+  indexEventHandlers(content) {
+    const onclickRegex = /onclick=["']([^"']+)["']/g;
+    let match;
+
+    while ((match = onclickRegex.exec(content)) !== null) {
+      const handler = match[1];
+      const context = content.substring(Math.max(0, match.index - 100), match.index + 100);
+
+      if (!this.index.eventHandlers[handler]) {
+        this.index.eventHandlers[handler] = [];
+      }
+      this.index.eventHandlers[handler].push({
+        type: 'onclick',
+        context: this.extractElementContext(context)
+      });
+    }
+  }
+
+  extractElementContext(html) {
+    const buttonMatch = html.match(/<button[^>]*>/);
+    const divMatch = html.match(/<div[^>]*>/);
+    return buttonMatch ? buttonMatch[0] : (divMatch ? divMatch[0] : 'unknown');
+  }
+
+  indexDOMElements(content) {
+    const idRegex = /id=["']([^"']+)["']/g;
+    let match;
+
+    while ((match = idRegex.exec(content)) !== null) {
+      const id = match[1];
+      const context = content.substring(match.index, Math.min(content.length, match.index + 200));
+      const tagMatch = context.match(/<(\w+)/);
+
+      this.index.domElements[id] = {
+        tag: tagMatch ? tagMatch[1] : 'unknown',
+        purpose: this.inferElementPurpose(id, context)
+      };
+    }
+  }
+
+  inferElementPurpose(id, context) {
+    if (id.startsWith('input-')) return 'Form input field';
+    if (id.startsWith('btn-')) return 'Button';
+    if (id.startsWith('tab')) return 'Tab navigation';
+    if (id.includes('modal')) return 'Modal dialog';
+    if (id.includes('popup')) return 'Popup overlay';
+    if (id.includes('carousel')) return 'Image carousel';
+    if (id.includes('thumbnail')) return 'Image thumbnail';
+    if (id.includes('upload')) return 'File upload';
+    if (id.includes('progress')) return 'Upload progress indicator';
+    return 'UI element';
+  }
+
+  indexGlobals(script) {
+    const globalRegex = /(?:let|const|var)\s+(\w+)\s*=/g;
+    let match;
+
+    while ((match = globalRegex.exec(script)) !== null) {
+      const varName = match[1];
+      if (['firebaseConfig', 'db', 'auth', 'currentDay', 'allEvents', 'currentEventId', 'currentSlide'].includes(varName)) {
+        this.index.globals[varName] = {
+          type: this.inferGlobalType(varName),
+          usage: 'Global state variable'
         };
+      }
+    }
+  }
+
+  inferGlobalType(varName) {
+    if (varName === 'firebaseConfig') return 'Object - Firebase configuration';
+    if (varName === 'db') return 'Firebase Database instance';
+    if (varName === 'auth') return 'Firebase Auth instance';
+    if (varName === 'currentDay') return 'String - Active day tab (Sat/Sun/Mon)';
+    if (varName === 'allEvents') return 'Object - All timeline events from Firebase';
+    if (varName === 'currentEventId') return 'String - Currently viewed event ID';
+    if (varName === 'currentSlide') return 'Number - Active carousel slide index';
+    return 'Unknown';
+  }
+
+  indexStyles(content) {
+    const styleMatch = content.match(/<style>([\s\S]*?)<\/style>/);
+    if (!styleMatch) return;
+
+    const styles = styleMatch[1];
+    const classRegex = /\.([a-zA-Z-_]+)\s*{/g;
+    let match;
+
+    while ((match = classRegex.exec(styles)) !== null) {
+      const className = match[1];
+      this.index.styles[className] = {
+        purpose: this.inferStylePurpose(className)
+      };
+    }
+  }
+
+  inferStylePurpose(className) {
+    if (className.includes('popup')) return 'Popup modal styling';
+    if (className.includes('carousel')) return 'Image carousel styling';
+    if (className.includes('thumbnail')) return 'Thumbnail grid styling';
+    if (className.includes('progress')) return 'Upload progress bar';
+    if (className.includes('admin')) return 'Admin-only UI element';
+    if (className.includes('timeline')) return 'Timeline visualization';
+    if (className.includes('tab')) return 'Tab navigation';
+    return 'UI styling';
+  }
+
+  buildDependencies() {
+    for (const [funcName, funcData] of Object.entries(this.index.functions)) {
+      const deps = new Set();
+
+      funcData.calls.forEach(call => {
+        if (this.index.functions[call]) deps.add(call);
+      });
+
+      funcData.domAccess.forEach(elem => deps.add(`DOM:${elem}`));
+      funcData.dbAccess.forEach(path => deps.add(`DB:${path}`));
+
+      this.index.dependencies[funcName] = Array.from(deps);
+    }
+  }
+
+  getStats() {
+    return {
+      fileName: this.index.fileName,
+      functions: Object.keys(this.index.functions).length,
+      eventHandlers: Object.keys(this.index.eventHandlers).length,
+      domElements: Object.keys(this.index.domElements).length,
+      globals: Object.keys(this.index.globals).length,
+      styles: Object.keys(this.index.styles).length,
+      indexedAt: this.index.indexedAt
+    };
+  }
+
+  extract(query, options = {}) {
+    const { includeDependencies = true, maxDepth = 3 } = options;
+
+    // Check direct function name match
+    if (this.index.functions[query]) {
+      return {
+        type: 'function',
+        query,
+        results: [this.extractFunctionData(query, includeDependencies, maxDepth)]
+      };
     }
 
-    // Parse HTML and build comprehensive index
-    indexFile(filepath) {
-        console.log(`📑 Indexing ${filepath}...`);
-        const content = fs.readFileSync(filepath, 'utf8');
-        
-        // Extract script section
-        const scriptMatch = content.match(/<script>([\s\S]*?)<\/script>/);
-        if (!scriptMatch) {
-            console.error('❌ No script section found');
-            return;
+    // Search by keywords
+    return this.extractByKeywords(query, includeDependencies, maxDepth);
+  }
+
+  extractFunctionData(funcName, includeDeps = true, maxDepth = 3, visited = new Set(), depth = 0) {
+    if (visited.has(funcName) || depth > maxDepth || !this.index.functions[funcName]) {
+      return null;
+    }
+
+    visited.add(funcName);
+    const func = this.index.functions[funcName];
+
+    const result = {
+      name: funcName,
+      line: func.line,
+      description: func.description,
+      body: func.body,
+      dependencies: [],
+      domAccess: func.domAccess,
+      dbAccess: func.dbAccess
+    };
+
+    if (includeDeps) {
+      const deps = this.index.dependencies[funcName] || [];
+      for (const dep of deps) {
+        if (!dep.startsWith('DOM:') && !dep.startsWith('DB:')) {
+          const child = this.extractFunctionData(dep, true, maxDepth, visited, depth + 1);
+          if (child) result.dependencies.push(child);
         }
-        const script = scriptMatch[1];
-        const lines = script.split('\n');
-
-        // Index functions
-        this.indexFunctions(script, lines);
-        
-        // Index event handlers
-        this.indexEventHandlers(content);
-        
-        // Index DOM elements
-        this.indexDOMElements(content);
-        
-        // Index global variables
-        this.indexGlobals(script);
-        
-        // Index styles
-        this.indexStyles(content);
-        
-        // Build dependency graph
-        this.buildDependencies();
-        
-        // Save index
-        fs.writeFileSync('code_index.json', JSON.stringify(this.index, null, 2));
-        console.log('✅ Index saved to code_index.json');
-        this.printStats();
+      }
     }
 
-    indexFunctions(script, lines) {
-        // Match function declarations
-        const funcRegex = /(?:async\s+)?function\s+(\w+)\s*\([^)]*\)\s*{/g;
-        let match;
-        
-        while ((match = funcRegex.exec(script)) !== null) {
-            const funcName = match[1];
-            const startPos = match.index;
-            
-            // Find function body
-            const body = this.extractFunctionBody(script, startPos);
-            const lineNum = script.substring(0, startPos).split('\n').length;
-            
-            this.index.functions[funcName] = {
-                line: lineNum,
-                body: body,
-                calls: this.extractFunctionCalls(body),
-                domAccess: this.extractDOMAccess(body),
-                dbAccess: this.extractDBAccess(body),
-                description: this.generateDescription(funcName, body)
-            };
-        }
+    return result;
+  }
+
+  extractByKeywords(query, includeDeps, maxDepth) {
+    const keywords = query.toLowerCase().split(/\s+/);
+    const matches = [];
+
+    for (const [funcName, funcData] of Object.entries(this.index.functions)) {
+      let score = 0;
+      const searchText = (funcName + ' ' + funcData.description + ' ' + funcData.body).toLowerCase();
+
+      keywords.forEach(keyword => {
+        if (searchText.includes(keyword)) score++;
+      });
+
+      if (score > 0) {
+        matches.push({ funcName, score, funcData });
+      }
     }
 
-    extractFunctionBody(script, startPos) {
-        let braceCount = 0;
-        let inFunction = false;
-        let body = '';
-        
-        for (let i = startPos; i < script.length; i++) {
-            const char = script[i];
-            if (char === '{') {
-                braceCount++;
-                inFunction = true;
-            }
-            if (inFunction) body += char;
-            if (char === '}') {
-                braceCount--;
-                if (braceCount === 0) break;
-            }
-        }
-        return body;
+    matches.sort((a, b) => b.score - a.score);
+
+    const topMatches = matches.slice(0, 5);
+    const results = topMatches.map(m => this.extractFunctionData(m.funcName, includeDeps, maxDepth));
+
+    return {
+      type: 'search',
+      query,
+      keywords,
+      totalMatches: matches.length,
+      results: results.filter(r => r !== null)
+    };
+  }
+
+  generateKnowledgeBase() {
+    let kb = `# Code Knowledge Base - ${this.index.fileName}\n\n`;
+    kb += `Generated: ${new Date().toLocaleString()}\n\n`;
+
+    // Stats
+    kb += `## Statistics\n`;
+    kb += `- Functions: ${Object.keys(this.index.functions).length}\n`;
+    kb += `- DOM Elements: ${Object.keys(this.index.domElements).length}\n`;
+    kb += `- Event Handlers: ${Object.keys(this.index.eventHandlers).length}\n\n`;
+
+    // Global State
+    kb += `## Global State\n`;
+    for (const [varName, data] of Object.entries(this.index.globals)) {
+      kb += `- **${varName}**: ${data.type}\n`;
     }
 
-    extractFunctionCalls(code) {
-        const calls = [];
-        const regex = /(\w+)\s*\(/g;
-        let match;
-        
-        while ((match = regex.exec(code)) !== null) {
-            const funcName = match[1];
-            // Filter out keywords and common built-ins
-            if (!['if', 'for', 'while', 'switch', 'return', 'console', 'Object', 'Array'].includes(funcName)) {
-                calls.push(funcName);
-            }
-        }
-        return [...new Set(calls)]; // Remove duplicates
+    // Functions
+    kb += `\n## Functions Reference\n\n`;
+    for (const [funcName, funcData] of Object.entries(this.index.functions)) {
+      kb += `### ${funcName}\n`;
+      kb += `${funcData.description}\n\n`;
+      kb += `- Line: ${funcData.line}\n`;
+      if (funcData.domAccess.length) kb += `- DOM Access: ${funcData.domAccess.join(', ')}\n`;
+      if (funcData.dbAccess.length) kb += `- DB Access: ${funcData.dbAccess.join(', ')}\n`;
+      if (funcData.calls.length) kb += `- Calls: ${funcData.calls.filter(c => this.index.functions[c]).join(', ')}\n`;
+      kb += '\n';
     }
 
-    extractDOMAccess(code) {
-        const elements = [];
-        const regex = /getElementById\(['"]([^'"]+)['"]\)/g;
-        let match;
-        
-        while ((match = regex.exec(code)) !== null) {
-            elements.push(match[1]);
-        }
-        return [...new Set(elements)];
-    }
+    return kb;
+  }
 
-    extractDBAccess(code) {
-        const paths = [];
-        const regex = /db\.ref\(['"]([^'"]+)['"]\)/g;
-        let match;
-        
-        while ((match = regex.exec(code)) !== null) {
-            paths.push(match[1]);
-        }
-        return [...new Set(paths)];
-    }
+  formatExtractedCode(extractionResult) {
+    let output = `// =====================================================================\n`;
+    output += `// EXTRACTED CODE: ${extractionResult.query}\n`;
+    output += `// Type: ${extractionResult.type}\n`;
+    output += `// =====================================================================\n\n`;
 
-    generateDescription(funcName, body) {
-        const descriptions = {
-            // Display & Navigation
-            'showDay': 'Switch between timeline tabs (Sat/Sun/Mon), update active tab styling',
-            'renderTimeline': 'Render events grouped by time, sorted chronologically with timeline UI',
-            'showEventDetail': 'Open popup modal with event details and image carousel',
-            'updatePopupData': 'Refresh popup content with current event data from allEvents',
-            
-            // Event Management
-            'saveEvent': 'Create new or update existing event in Firebase',
-            'deleteEvent': 'Delete event from Firebase with confirmation',
-            'openAddModal': 'Show modal for creating new event',
-            'openEditModal': 'Show modal for editing existing event with pre-filled data',
-            'hideModal': 'Close event creation/edit modal',
-            
-            // Image Management
-            'uploadImagesDB': 'Compress and upload images as base64 to Firebase',
-            'compressImage': 'Compress image to base64 JPEG (max 800px, 70% quality)',
-            'deleteImage': 'Remove specific image from event.images array',
-            'renderCarousel': 'Render image carousel with navigation dots',
-            'renderThumbnails': 'Render thumbnail grid with delete buttons (admin only)',
-            'changeSlide': 'Navigate carousel slides (prev/next)',
-            'openZoom': 'Open full-screen zoom overlay for image',
-            
-            // UI Helpers
-            'closeImagePopup': 'Close event detail popup and reset state',
-            'processDescription': 'Parse description text and extract/linkify Google Maps URLs',
-            'toggleAdmin': 'Toggle admin mode UI (edit/delete buttons)',
-            
-            // Auth
-            'login': 'Trigger Google OAuth login popup',
-            'logout': 'Sign out and reload page'
-        };
-        
-        return descriptions[funcName] || this.inferDescription(funcName, body);
-    }
+    const formatFunction = (fn, indent = 0) => {
+      const prefix = '  '.repeat(indent);
+      let str = `${prefix}// -----------------------------------------------------------------\n`;
+      str += `${prefix}// Function: ${fn.name} (Line ${fn.line})\n`;
+      str += `${prefix}// ${fn.description}\n`;
+      str += `${prefix}// -----------------------------------------------------------------\n`;
+      str += `${fn.body.split('\n').map(line => prefix + line).join('\n')}\n\n`;
 
-    inferDescription(funcName, body) {
-        if (body.includes('db.ref') && body.includes('.push(')) return 'Creates new database entry';
-        if (body.includes('db.ref') && body.includes('.update(')) return 'Updates database entry';
-        if (body.includes('db.ref') && body.includes('.remove(')) return 'Deletes database entry';
-        if (body.includes('getElementById')) return 'DOM manipulation function';
-        if (body.includes('classList')) return 'UI state management';
-        return 'Helper function';
-    }
-
-    indexEventHandlers(content) {
-        const onclickRegex = /onclick=["']([^"']+)["']/g;
-        let match;
-        
-        while ((match = onclickRegex.exec(content)) !== null) {
-            const handler = match[1];
-            const context = content.substring(Math.max(0, match.index - 100), match.index + 100);
-            
-            if (!this.index.eventHandlers[handler]) {
-                this.index.eventHandlers[handler] = [];
-            }
-            this.index.eventHandlers[handler].push({
-                type: 'onclick',
-                context: this.extractElementContext(context)
-            });
-        }
-    }
-
-    extractElementContext(html) {
-        const buttonMatch = html.match(/<button[^>]*>/);
-        const divMatch = html.match(/<div[^>]*>/);
-        return buttonMatch ? buttonMatch[0] : (divMatch ? divMatch[0] : 'unknown');
-    }
-
-    indexDOMElements(content) {
-        const idRegex = /id=["']([^"']+)["']/g;
-        let match;
-        
-        while ((match = idRegex.exec(content)) !== null) {
-            const id = match[1];
-            const context = content.substring(match.index, Math.min(content.length, match.index + 200));
-            const tagMatch = context.match(/<(\w+)/);
-            
-            this.index.domElements[id] = {
-                tag: tagMatch ? tagMatch[1] : 'unknown',
-                purpose: this.inferElementPurpose(id, context)
-            };
-        }
-    }
-
-    inferElementPurpose(id, context) {
-        if (id.startsWith('input-')) return 'Form input field';
-        if (id.startsWith('btn-')) return 'Button';
-        if (id.startsWith('tab')) return 'Tab navigation';
-        if (id.includes('modal')) return 'Modal dialog';
-        if (id.includes('popup')) return 'Popup overlay';
-        if (id.includes('carousel')) return 'Image carousel';
-        if (id.includes('thumbnail')) return 'Image thumbnail';
-        if (id.includes('upload')) return 'File upload';
-        if (id.includes('progress')) return 'Upload progress indicator';
-        return 'UI element';
-    }
-
-    indexGlobals(script) {
-        const globalRegex = /(?:let|const|var)\s+(\w+)\s*=/g;
-        let match;
-        
-        while ((match = globalRegex.exec(script)) !== null) {
-            const varName = match[1];
-            if (['firebaseConfig', 'db', 'auth', 'currentDay', 'allEvents', 'currentEventId', 'currentSlide'].includes(varName)) {
-                this.index.globals[varName] = {
-                    type: this.inferGlobalType(varName),
-                    usage: 'Global state variable'
-                };
-            }
-        }
-    }
-
-    inferGlobalType(varName) {
-        if (varName === 'firebaseConfig') return 'Object - Firebase configuration';
-        if (varName === 'db') return 'Firebase Database instance';
-        if (varName === 'auth') return 'Firebase Auth instance';
-        if (varName === 'currentDay') return 'String - Active day tab (Sat/Sun/Mon)';
-        if (varName === 'allEvents') return 'Object - All timeline events from Firebase';
-        if (varName === 'currentEventId') return 'String - Currently viewed event ID';
-        if (varName === 'currentSlide') return 'Number - Active carousel slide index';
-        return 'Unknown';
-    }
-
-    indexStyles(content) {
-        const styleMatch = content.match(/<style>([\s\S]*?)<\/style>/);
-        if (!styleMatch) return;
-        
-        const styles = styleMatch[1];
-        const classRegex = /\.([a-z-]+)\s*{/g;
-        let match;
-        
-        while ((match = classRegex.exec(styles)) !== null) {
-            const className = match[1];
-            this.index.styles[className] = {
-                purpose: this.inferStylePurpose(className)
-            };
-        }
-    }
-
-    inferStylePurpose(className) {
-        if (className.includes('popup')) return 'Popup modal styling';
-        if (className.includes('carousel')) return 'Image carousel styling';
-        if (className.includes('thumbnail')) return 'Thumbnail grid styling';
-        if (className.includes('progress')) return 'Upload progress bar';
-        if (className.includes('admin')) return 'Admin-only UI element';
-        if (className.includes('timeline')) return 'Timeline visualization';
-        if (className.includes('tab')) return 'Tab navigation';
-        return 'UI styling';
-    }
-
-    buildDependencies() {
-        // For each function, determine what it depends on
-        for (const [funcName, funcData] of Object.entries(this.index.functions)) {
-            const deps = new Set();
-            
-            // Add called functions
-            funcData.calls.forEach(call => {
-                if (this.index.functions[call]) deps.add(call);
-            });
-            
-            // Add DOM elements
-            funcData.domAccess.forEach(elem => deps.add(`DOM:${elem}`));
-            
-            // Add DB paths
-            funcData.dbAccess.forEach(path => deps.add(`DB:${path}`));
-            
-            this.index.dependencies[funcName] = Array.from(deps);
-        }
-    }
-
-    printStats() {
-        console.log('\n📊 Index Statistics:');
-        console.log(`   Functions: ${Object.keys(this.index.functions).length}`);
-        console.log(`   Event Handlers: ${Object.keys(this.index.eventHandlers).length}`);
-        console.log(`   DOM Elements: ${Object.keys(this.index.domElements).length}`);
-        console.log(`   Global Variables: ${Object.keys(this.index.globals).length}`);
-        console.log(`   CSS Classes: ${Object.keys(this.index.styles).length}`);
-    }
-
-    // Extract relevant code based on bug description or function name
-    extract(query) {
-        if (!fs.existsSync('code_index.json')) {
-            console.error('❌ No index found. Run: node code_extractor.js index <file.html>');
-            return;
-        }
-
-        this.index = JSON.parse(fs.readFileSync('code_index.json', 'utf8'));
-        
-        // Check if it's a direct function name query
-        if (this.index.functions[query]) {
-            return this.extractFunction(query);
-        }
-
-        // Otherwise, search by keywords
-        return this.extractByKeywords(query);
-    }
-
-    extractFunction(funcName, depth = 0, visited = new Set()) {
-        if (visited.has(funcName) || depth > 3) return '';
-        visited.add(funcName);
-
-        const func = this.index.functions[funcName];
-        if (!func) return '';
-
-        let output = `\n${'  '.repeat(depth)}// ${funcName}: ${func.description}\n`;
-        output += `${'  '.repeat(depth)}// Line ${func.line}\n`;
-        output += func.body + '\n';
-
-        // Include dependencies
-        const deps = this.index.dependencies[funcName] || [];
-        for (const dep of deps) {
-            if (!dep.startsWith('DOM:') && !dep.startsWith('DB:')) {
-                output += this.extractFunction(dep, depth + 1, visited);
-            }
-        }
-
-        return output;
-    }
-
-    extractByKeywords(query) {
-        const keywords = query.toLowerCase().split(/\s+/);
-        const matches = [];
-
-        // Score each function by relevance
-        for (const [funcName, funcData] of Object.entries(this.index.functions)) {
-            let score = 0;
-            const searchText = (funcName + ' ' + funcData.description + ' ' + funcData.body).toLowerCase();
-            
-            keywords.forEach(keyword => {
-                if (searchText.includes(keyword)) score++;
-            });
-
-            if (score > 0) {
-                matches.push({ funcName, score, funcData });
-            }
-        }
-
-        // Sort by relevance
-        matches.sort((a, b) => b.score - a.score);
-
-        if (matches.length === 0) {
-            console.log('❌ No relevant functions found for:', query);
-            return '';
-        }
-
-        console.log(`\n🔍 Found ${matches.length} relevant function(s):\n`);
-        
-        let output = `// EXTRACTED CODE FOR: "${query}"\n`;
-        output += `// =====================================\n\n`;
-
-        matches.slice(0, 5).forEach(match => {
-            console.log(`   ✓ ${match.funcName} (relevance: ${match.score})`);
-            output += this.extractFunction(match.funcName);
-            output += '\n// -------------------------------------\n';
+      if (fn.dependencies && fn.dependencies.length > 0) {
+        str += `${prefix}// Dependencies of ${fn.name}:\n`;
+        fn.dependencies.forEach(dep => {
+          str += formatFunction(dep, indent + 1);
         });
+      }
 
-        return output;
-    }
+      return str;
+    };
 
-    // Generate knowledge base document
-    generateKnowledgeBase() {
-        if (!fs.existsSync('code_index.json')) {
-            console.error('❌ No index found. Run index command first.');
-            return;
-        }
+    extractionResult.results.forEach(fn => {
+      output += formatFunction(fn);
+    });
 
-        this.index = JSON.parse(fs.readFileSync('code_index.json', 'utf8'));
-
-        let kb = `# Dalat Timeline App - Code Knowledge Base\n\n`;
-        kb += `Generated: ${new Date().toISOString()}\n\n`;
-
-        // Global State
-        kb += `## Global State\n\n`;
-        for (const [varName, data] of Object.entries(this.index.globals)) {
-            kb += `- **${varName}**: ${data.type}\n`;
-        }
-
-        // Functions by category
-        kb += `\n## Functions Reference\n\n`;
-        
-        const categories = {
-            'Display & Navigation': ['showDay', 'renderTimeline', 'showEventDetail', 'updatePopupData'],
-            'Event Management': ['saveEvent', 'deleteEvent', 'openAddModal', 'openEditModal', 'hideModal'],
-            'Image Management': ['uploadImagesDB', 'compressImage', 'deleteImage', 'renderCarousel', 'renderThumbnails', 'changeSlide', 'openZoom'],
-            'UI Helpers': ['closeImagePopup', 'processDescription', 'toggleAdmin'],
-            'Authentication': ['login', 'logout']
-        };
-
-        for (const [category, funcs] of Object.entries(categories)) {
-            kb += `### ${category}\n\n`;
-            funcs.forEach(funcName => {
-                const func = this.index.functions[funcName];
-                if (func) {
-                    kb += `**\`${funcName}()\`** - ${func.description}\n`;
-                    if (func.domAccess.length > 0) {
-                        kb += `  - DOM: ${func.domAccess.join(', ')}\n`;
-                    }
-                    if (func.dbAccess.length > 0) {
-                        kb += `  - DB: ${func.dbAccess.join(', ')}\n`;
-                    }
-                    if (func.calls.length > 0) {
-                        kb += `  - Calls: ${func.calls.filter(c => this.index.functions[c]).join(', ')}\n`;
-                    }
-                    kb += '\n';
-                }
-            });
-        }
-
-        // DOM Elements
-        kb += `## Key DOM Elements\n\n`;
-        const importantElements = [
-            'timeline-container', 'add-modal', 'image-popup', 
-            'carousel-container', 'thumbnail-grid', 'upload-section',
-            'input-day', 'input-time', 'input-title', 'input-desc'
-        ];
-        
-        importantElements.forEach(id => {
-            const elem = this.index.domElements[id];
-            if (elem) {
-                kb += `- **#${id}** (${elem.tag}): ${elem.purpose}\n`;
-            }
-        });
-
-        // Database Structure
-        kb += `\n## Database Structure\n\n`;
-        kb += `Firebase path: \`trips/dalat/timeline\`\n\n`;
-        kb += `Event object:\n`;
-        kb += `\`\`\`javascript\n`;
-        kb += `{\n`;
-        kb += `  day: "Sat" | "Sun" | "Mon",\n`;
-        kb += `  time: "04:00",\n`;
-        kb += `  title: "Activity name",\n`;
-        kb += `  desc: "Description with optional map link",\n`;
-        kb += `  images: ["base64_jpeg_string", ...] // Optional\n`;
-        kb += `}\n`;
-        kb += `\`\`\`\n\n`;
-
-        // Common Workflows
-        kb += `## Common Workflows\n\n`;
-        kb += `### Adding Images to Event\n`;
-        kb += `1. User clicks event → \`showEventDetail(id)\`\n`;
-        kb += `2. Selects files → stored in \`#popup-image-upload\`\n`;
-        kb += `3. Clicks upload → \`uploadImagesDB()\`\n`;
-        kb += `4. Each file → \`compressImage(file)\` → base64\n`;
-        kb += `5. Appends to \`event.images\` array in Firebase\n`;
-        kb += `6. Triggers \`db.ref().on('value')\` → \`updatePopupData()\`\n\n`;
-
-        kb += `### Deleting Image\n`;
-        kb += `1. Admin mode enabled → thumbnails show delete button\n`;
-        kb += `2. Click × → \`deleteImage(index)\`\n`;
-        kb += `3. Removes from array → updates Firebase\n`;
-        kb += `4. Triggers re-render via listener\n\n`;
-
-        fs.writeFileSync('KNOWLEDGE_BASE.md', kb);
-        console.log('✅ Knowledge base saved to KNOWLEDGE_BASE.md');
-    }
+    return output;
+  }
 }
 
-// CLI
-const args = process.argv.slice(2);
-const command = args[0];
-const extractor = new CodeExtractor();
+// ============== EXPRESS APP ==============
 
-switch (command) {
-    case 'index':
-        if (!args[1]) {
-            console.error('Usage: node code_extractor.js index <file.html>');
-            process.exit(1);
+const app = express();
+app.use(express.json());
+app.use(express.static('public'));
+
+// HTML Frontend
+app.get('/', (req, res) => {
+  res.send(`
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Smart Code Extractor</title>
+    <style>
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+        background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+        color: #e2e8f0;
+        min-height: 100vh;
+        padding: 20px;
+      }
+      
+      .container {
+        max-width: 1200px;
+        margin: 0 auto;
+      }
+      
+      header {
+        text-align: center;
+        margin-bottom: 40px;
+        padding: 20px;
+      }
+      
+      h1 {
+        font-size: 2.5rem;
+        background: linear-gradient(90deg, #3b82f6, #8b5cf6);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+        margin-bottom: 10px;
+      }
+      
+      .subtitle {
+        color: #64748b;
+        font-size: 1.1rem;
+      }
+      
+      .steps {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 30px;
+        margin-bottom: 30px;
+      }
+      
+      @media (max-width: 768px) {
+        .steps {
+          grid-template-columns: 1fr;
         }
-        extractor.indexFile(args[1]);
-        extractor.generateKnowledgeBase();
-        break;
-
-    case 'extract':
-        if (!args[1]) {
-            console.error('Usage: node code_extractor.js extract "<query>"');
-            console.error('Examples:');
-            console.error('  node code_extractor.js extract "upload images"');
-            console.error('  node code_extractor.js extract uploadImagesDB');
-            process.exit(1);
+      }
+      
+      .step {
+        background: rgba(30, 41, 59, 0.7);
+        backdrop-filter: blur(10px);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 16px;
+        padding: 30px;
+        transition: all 0.3s ease;
+      }
+      
+      .step.active {
+        border-color: #3b82f6;
+        box-shadow: 0 0 30px rgba(59, 130, 246, 0.2);
+      }
+      
+      .step-number {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 32px;
+        height: 32px;
+        background: #3b82f6;
+        color: white;
+        border-radius: 50%;
+        font-weight: bold;
+        margin-right: 10px;
+        font-size: 0.9rem;
+      }
+      
+      .step-title {
+        font-size: 1.3rem;
+        color: #f8fafc;
+        margin-bottom: 20px;
+        display: flex;
+        align-items: center;
+      }
+      
+      .upload-area {
+        border: 2px dashed rgba(59, 130, 246, 0.3);
+        border-radius: 12px;
+        padding: 40px;
+        text-align: center;
+        cursor: pointer;
+        transition: all 0.3s ease;
+        background: rgba(15, 23, 42, 0.5);
+      }
+      
+      .upload-area:hover {
+        border-color: #3b82f6;
+        background: rgba(59, 130, 246, 0.1);
+      }
+      
+      .upload-area.dragover {
+        border-color: #10b981;
+        background: rgba(16, 185, 129, 0.1);
+      }
+      
+      .upload-icon {
+        font-size: 3rem;
+        margin-bottom: 10px;
+        opacity: 0.7;
+      }
+      
+      input[type="file"] {
+        display: none;
+      }
+      
+      .file-info {
+        margin-top: 15px;
+        padding: 15px;
+        background: rgba(16, 185, 129, 0.1);
+        border-left: 4px solid #10b981;
+        border-radius: 6px;
+        display: none;
+      }
+      
+      .file-info.show {
+        display: block;
+      }
+      
+      .stats-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+        gap: 15px;
+        margin-top: 20px;
+      }
+      
+      .stat-card {
+        background: rgba(15, 23, 42, 0.6);
+        padding: 15px;
+        border-radius: 8px;
+        text-align: center;
+        border: 1px solid rgba(255, 255, 255, 0.05);
+      }
+      
+      .stat-value {
+        font-size: 1.8rem;
+        font-weight: bold;
+        color: #3b82f6;
+      }
+      
+      .stat-label {
+        font-size: 0.85rem;
+        color: #64748b;
+        margin-top: 5px;
+      }
+      
+      .search-box {
+        position: relative;
+        margin-bottom: 20px;
+      }
+      
+      .search-input {
+        width: 100%;
+        padding: 15px 20px;
+        font-size: 1rem;
+        background: rgba(15, 23, 42, 0.8);
+        border: 2px solid rgba(255, 255, 255, 0.1);
+        border-radius: 10px;
+        color: #e2e8f0;
+        transition: all 0.3s;
+      }
+      
+      .search-input:focus {
+        outline: none;
+        border-color: #3b82f6;
+        box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.2);
+      }
+      
+      .search-input:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+      
+      .suggestions {
+        position: absolute;
+        top: 100%;
+        left: 0;
+        right: 0;
+        background: #1e293b;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 8px;
+        margin-top: 5px;
+        max-height: 200px;
+        overflow-y: auto;
+        display: none;
+        z-index: 100;
+      }
+      
+      .suggestion-item {
+        padding: 12px 15px;
+        cursor: pointer;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+        transition: background 0.2s;
+      }
+      
+      .suggestion-item:hover {
+        background: rgba(59, 130, 246, 0.2);
+      }
+      
+      .suggestion-name {
+        color: #fbbf24;
+        font-family: monospace;
+        font-size: 0.9rem;
+      }
+      
+      .suggestion-desc {
+        color: #64748b;
+        font-size: 0.8rem;
+        margin-top: 3px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      
+      .results-area {
+        margin-top: 20px;
+      }
+      
+      .results-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 10px;
+      }
+      
+      .code-textarea {
+        width: 100%;
+        min-height: 400px;
+        background: #0f172a;
+        color: #e2e8f0;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 10px;
+        padding: 20px;
+        font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
+        font-size: 0.9rem;
+        line-height: 1.6;
+        resize: vertical;
+      }
+      
+      .btn {
+        padding: 10px 20px;
+        border: none;
+        border-radius: 8px;
+        cursor: pointer;
+        font-size: 0.95rem;
+        transition: all 0.3s;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+      }
+      
+      .btn-primary {
+        background: linear-gradient(90deg, #3b82f6, #8b5cf6);
+        color: white;
+      }
+      
+      .btn-primary:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 5px 20px rgba(59, 130, 246, 0.4);
+      }
+      
+      .btn-secondary {
+        background: rgba(255, 255, 255, 0.1);
+        color: #e2e8f0;
+      }
+      
+      .btn-secondary:hover {
+        background: rgba(255, 255, 255, 0.2);
+      }
+      
+      .btn:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+        transform: none;
+      }
+      
+      .toast {
+        position: fixed;
+        bottom: 30px;
+        right: 30px;
+        background: #10b981;
+        color: white;
+        padding: 15px 25px;
+        border-radius: 10px;
+        box-shadow: 0 10px 30px rgba(0,0,0,0.3);
+        display: none;
+        animation: slideIn 0.3s ease;
+        z-index: 1000;
+      }
+      
+      @keyframes slideIn {
+        from {
+          transform: translateX(400px);
+          opacity: 0;
         }
-        const code = extractor.extract(args.slice(1).join(' '));
-        if (code) {
-            console.log('\n' + code);
-            fs.writeFileSync('extracted_code.js', code);
-            console.log('\n💾 Code saved to extracted_code.js');
+        to {
+          transform: translateX(0);
+          opacity: 1;
         }
-        break;
+      }
+      
+      .loading {
+        display: inline-block;
+        width: 20px;
+        height: 20px;
+        border: 3px solid rgba(255,255,255,.3);
+        border-radius: 50%;
+        border-top-color: white;
+        animation: spin 1s ease-in-out infinite;
+      }
+      
+      @keyframes spin {
+        to { transform: rotate(360deg); }
+      }
+      
+      .badge {
+        display: inline-block;
+        padding: 4px 8px;
+        background: rgba(59, 130, 246, 0.2);
+        color: #3b82f6;
+        border-radius: 4px;
+        font-size: 0.75rem;
+        margin-left: 10px;
+      }
+      
+      .tabs {
+        display: flex;
+        gap: 10px;
+        margin-bottom: 20px;
+      }
+      
+      .tab {
+        padding: 8px 16px;
+        background: rgba(255, 255, 255, 0.05);
+        border: none;
+        color: #64748b;
+        cursor: pointer;
+        border-radius: 6px;
+        transition: all 0.3s;
+      }
+      
+      .tab.active {
+        background: rgba(59, 130, 246, 0.2);
+        color: #3b82f6;
+      }
+      
+      .hidden {
+        display: none !important;
+      }
+    </style>
+</head>
+<body>
+    <div class="container">
+      <header>
+        <h1>Smart Code Extractor</h1>
+        <p class="subtitle">Intelligent code analysis and extraction tool for Dalat Timeline App</p>
+      </header>
 
-    case 'kb':
-        extractor.generateKnowledgeBase();
-        break;
+      <div class="steps">
+        <!-- Step 1: Upload -->
+        <div class="step" id="step1">
+          <div class="step-title">
+            <span class="step-number">1</span>
+            Upload HTML File
+          </div>
+          
+          <div class="upload-area" id="uploadArea">
+            <div class="upload-icon">📄</div>
+            <p>Drop your HTML file here or click to browse</p>
+            <p style="font-size: 0.9rem; color: #64748b; margin-top: 10px;">
+              Supports: .html, .htm (max 10MB)
+            </p>
+            <input type="file" id="fileInput" accept=".html,.htm">
+          </div>
+          
+          <div class="file-info" id="fileInfo">
+            <strong>✓ File indexed successfully</strong>
+            <div id="fileName" style="margin-top: 5px; color: #94a3b8;"></div>
+          </div>
+          
+          <div class="stats-grid" id="statsGrid" style="display: none;">
+            <div class="stat-card">
+              <div class="stat-value" id="statFuncs">0</div>
+              <div class="stat-label">Functions</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-value" id="statDOM">0</div>
+              <div class="stat-label">DOM Elements</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-value" id="statEvents">0</div>
+              <div class="stat-label">Events</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-value" id="statGlobals">0</div>
+              <div class="stat-label">Globals</div>
+            </div>
+          </div>
+        </div>
 
-    default:
-        console.log('Dalat Timeline Code Extractor\n');
-        console.log('Usage:');
-        console.log('  node code_extractor.js index <file.html>      Index the HTML file');
-        console.log('  node code_extractor.js extract "<query>"      Extract relevant code');
-        console.log('  node code_extractor.js kb                     Generate knowledge base only');
-        console.log('\nExamples:');
-        console.log('  node code_extractor.js index timeline.html');
-        console.log('  node code_extractor.js extract "image upload bug"');
-        console.log('  node code_extractor.js extract uploadImagesDB');
-}
+        <!-- Step 2: Search -->
+        <div class="step" id="step2">
+          <div class="step-title">
+            <span class="step-number">2</span>
+            Extract Code
+            <span class="badge" id="statusBadge" style="display: none;">Ready</span>
+          </div>
+          
+          <div class="search-box">
+            <input 
+              type="text" 
+              class="search-input" 
+              id="searchInput" 
+              placeholder="Search by function name or keywords (e.g., 'upload images bug')..."
+              disabled
+            >
+            <div class="suggestions" id="suggestions"></div>
+          </div>
+          
+          <div class="tabs">
+            <button class="tab active" data-tab="code">Extracted Code</button>
+            <button class="tab" data-tab="kb">Knowledge Base</button>
+            <button class="tab" data-tab="functions">All Functions</button>
+          </div>
+          
+          <div id="tab-code" class="tab-content">
+            <div class="results-header">
+              <span style="color: #64748b; font-size: 0.9rem;">
+                Results will appear below with dependencies
+              </span>
+              <button class="btn btn-secondary" id="copyBtn" disabled>
+                📋 Copy to Clipboard
+              </button>
+            </div>
+            <textarea class="code-textarea" id="resultArea" readonly placeholder="Select a function or search to see extracted code with dependencies..."></textarea>
+          </div>
+          
+          <div id="tab-kb" class="tab-content hidden">
+            <div class="results-header">
+              <span style="color: #64748b; font-size: 0.9rem;">
+                Auto-generated documentation
+              </span>
+              <button class="btn btn-secondary" id="downloadKbBtn">
+                ⬇ Download Markdown
+              </button>
+            </div>
+            <textarea class="code-textarea" id="kbArea" readonly style="white-space: pre-wrap;"></textarea>
+          </div>
+          
+          <div id="tab-functions" class="tab-content hidden">
+            <div class="results-header">
+              <span style="color: #64748b; font-size: 0.9rem;">
+                Click any function to extract it
+              </span>
+            </div>
+            <div id="functionsList" style="background: #0f172a; border-radius: 10px; padding: 20px; max-height: 400px; overflow-y: auto;">
+              <p style="color: #64748b; text-align: center;">Upload a file to see functions</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="toast" id="toast">Copied to clipboard!</div>
+
+    <script>
+      const uploadArea = document.getElementById('uploadArea');
+      const fileInput = document.getElementById('fileInput');
+      const searchInput = document.getElementById('searchInput');
+      const suggestions = document.getElementById('suggestions');
+      const resultArea = document.getElementById('resultArea');
+      const kbArea = document.getElementById('kbArea');
+      let currentSession = null;
+      let allFunctions = [];
+
+      // Drag & drop
+      uploadArea.addEventListener('click', () => fileInput.click());
+      
+      uploadArea.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        uploadArea.classList.add('dragover');
+      });
+      
+      uploadArea.addEventListener('dragleave', () => {
+        uploadArea.classList.remove('dragover');
+      });
+      
+      uploadArea.addEventListener('drop', (e) => {
+        e.preventDefault();
+        uploadArea.classList.remove('dragover');
+        const files = e.dataTransfer.files;
+        if (files.length) handleFile(files[0]);
+      });
+      
+      fileInput.addEventListener('change', (e) => {
+        if (e.target.files.length) handleFile(e.target.files[0]);
+      });
+
+      async function handleFile(file) {
+        const formData = new FormData();
+        formData.append('html', file);
+        
+        uploadArea.innerHTML = '<div class="loading"></div><p style="margin-top: 10px;">Indexing...</p>';
+        
+        try {
+          const res = await fetch('/upload', { method: 'POST', body: formData });
+          const data = await res.json();
+          
+          if (data.success) {
+            currentSession = data.sessionId;
+            document.getElementById('fileName').textContent = file.name;
+            document.getElementById('fileInfo').classList.add('show');
+            document.getElementById('statsGrid').style.display = 'grid';
+            document.getElementById('statFuncs').textContent = data.stats.functions;
+            document.getElementById('statDOM').textContent = data.stats.domElements;
+            document.getElementById('statEvents').textContent = data.stats.eventHandlers;
+            document.getElementById('statGlobals').textContent = data.stats.globals;
+            
+            searchInput.disabled = false;
+            document.getElementById('copyBtn').disabled = false;
+            document.getElementById('statusBadge').style.display = 'inline-block';
+            document.getElementById('step2').classList.add('active');
+            document.getElementById('step1').classList.remove('active');
+            
+            uploadArea.innerHTML = '<div style="font-size: 3rem;">✅</div><p>File indexed!</p><p style="font-size: 0.8rem; color: #64748b; margin-top: 10px;">Click to upload another file</p>';
+            
+            await loadFunctions();
+            await loadKnowledgeBase();
+          }
+        } catch (err) {
+          alert('Error: ' + err.message);
+          uploadArea.innerHTML = '<div style="font-size: 3rem;">❌</div><p>Upload failed</p>';
+        }
+      }
+
+      async function loadFunctions() {
+        const res = await fetch('/functions?session=' + currentSession);
+        const data = await res.json();
+        allFunctions = data.functions;
+        
+        const list = document.getElementById('functionsList');
+        if (allFunctions.length === 0) {
+          list.innerHTML = '<p style="color: #64748b; text-align: center;">No functions found</p>';
+          return;
+        }
+        
+        list.innerHTML = allFunctions.map(fn => \`
+          <div class="suggestion-item" onclick="searchFor('\${fn.name}')" style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+            <div class="suggestion-name">\${fn.name}()</div>
+            <div class="suggestion-desc">\${fn.description}</div>
+          </div>
+        \`).join('');
+      }
+
+      async function loadKnowledgeBase() {
+        const res = await fetch('/kb?session=' + currentSession);
+        const data = await res.json();
+        kbArea.value = data.content;
+      }
+
+      // Search with debounce
+      let debounceTimer;
+      searchInput.addEventListener('input', (e) => {
+        clearTimeout(debounceTimer);
+        const query = e.target.value.trim();
+        
+        if (!query) {
+          suggestions.style.display = 'none';
+          return;
+        }
+        
+        debounceTimer = setTimeout(() => performSearch(query), 300);
+        
+        // Show suggestions
+        const matches = allFunctions.filter(f => 
+          f.name.toLowerCase().includes(query.toLowerCase())
+        ).slice(0, 5);
+        
+        if (matches.length > 0) {
+          suggestions.innerHTML = matches.map(f => \`
+            <div class="suggestion-item" onclick="selectSuggestion('\${f.name}')">
+              <div class="suggestion-name">\${f.name}()</div>
+              <div class="suggestion-desc">\${f.description}</div>
+            </div>
+          \`).join('');
+          suggestions.style.display = 'block';
+        } else {
+          suggestions.style.display = 'none';
+        }
+      });
+
+      async function performSearch(query) {
+        if (!query || !currentSession) return;
+        
+        resultArea.value = '// Searching...';
+        suggestions.style.display = 'none';
+        
+        try {
+          const res = await fetch('/search', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ session: currentSession, query })
+          });
+          const data = await res.json();
+          resultArea.value = data.code;
+          switchTab('code');
+        } catch (err) {
+          resultArea.value = '// Error: ' + err.message;
+        }
+      }
+
+      function selectSuggestion(name) {
+        searchInput.value = name;
+        suggestions.style.display = 'none';
+        performSearch(name);
+      }
+
+      function searchFor(name) {
+        searchInput.value = name;
+        performSearch(name);
+        switchTab('code');
+      }
+
+      // Tabs
+      document.querySelectorAll('.tab').forEach(tab => {
+        tab.addEventListener('click', () => {
+          document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+          document.querySelectorAll('.tab-content').forEach(c => c.classList.add('hidden'));
+          tab.classList.add('active');
+          switchTab(tab.dataset.tab);
+        });
+      });
+
+      function switchTab(tab) {
+        document.querySelectorAll('.tab-content').forEach(c => c.classList.add('hidden'));
+        document.getElementById('tab-' + tab).classList.remove('hidden');
+      }
+
+      // Copy button
+      document.getElementById('copyBtn').addEventListener('click', () => {
+        resultArea.select();
+        document.execCommand('copy');
+        const toast = document.getElementById('toast');
+        toast.style.display = 'block';
+        setTimeout(() => toast.style.display = 'none', 3000);
+      });
+
+      // Download KB
+      document.getElementById('downloadKbBtn').addEventListener('click', () => {
+        const blob = new Blob([kbArea.value], { type: 'text/markdown' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'KNOWLEDGE_BASE.md';
+        a.click();
+      });
+
+      // Close suggestions when clicking outside
+      document.addEventListener('click', (e) => {
+        if (!e.target.closest('.search-box')) {
+          suggestions.style.display = 'none';
+        }
+      });
+    </script>
+</body>
+</html>
+  `);
+});
+
+// ============== API ROUTES ==============
+
+// Upload and index file
+app.post('/upload', upload.single('html'), (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ error: 'No file uploaded' });
+    }
+
+    const sessionId = uuidv4();
+    const extractor = new CodeExtractor();
+    const stats = extractor.indexFile(req.file.path);
+
+    // Store in session
+    sessions.set(sessionId, {
+      extractor,
+      filePath: req.file.path,
+      createdAt: new Date()
+    });
+
+    // Schedule cleanup after 1 hour
+    setTimeout(() => {
+      const session = sessions.get(sessionId);
+      if (session) {
+        if (fs.existsSync(session.filePath)) fs.unlinkSync(session.filePath);
+        sessions.delete(sessionId);
+      }
+    }, 60 * 60 * 1000);
+
+    res.json({
+      success: true,
+      sessionId,
+      stats
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Search/extract code
+app.post('/search', express.json(), (req, res) => {
+  const { session, query } = req.body;
+  const sessionData = sessions.get(session);
+
+  if (!sessionData) {
+    return res.status(404).json({ error: 'Session not found or expired' });
+  }
+
+  try {
+    const result = sessionData.extractor.extract(query, {
+      includeDependencies: true,
+      maxDepth: 3
+    });
+
+    const formatted = sessionData.extractor.formatExtractedCode(result);
+
+    res.json({
+      success: true,
+      result,
+      code: formatted
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Get all functions
+app.get('/functions', (req, res) => {
+  const session = sessions.get(req.query.session);
+  if (!session) return res.status(404).json({ error: 'Session not found' });
+
+  const functions = Object.entries(session.extractor.index.functions).map(([name, data]) => ({
+    name,
+    description: data.description,
+    line: data.line
+  }));
+
+  res.json({ functions });
+});
+
+// Get knowledge base
+app.get('/kb', (req, res) => {
+  const session = sessions.get(req.query.session);
+  if (!session) return res.status(404).json({ error: 'Session not found' });
+
+  const kb = session.extractor.generateKnowledgeBase();
+  res.json({ content: kb });
+});
+
+// Health check
+app.get('/health', (req, res) => {
+  res.json({ status: 'ok', sessions: sessions.size });
+});
+
+// ============== START SERVER ==============
+
+app.listen(PORT, () => {
+  console.log(`
+╔══════════════════════════════════════════════════════════╗
+║           Smart Code Extractor - Web Edition             ║
+╠══════════════════════════════════════════════════════════╣
+                                                         
+  📡 Server running at: http://localhost:${PORT}          
+                                                         
+  Install dependencies if needed:                         
+    npm install express multer uuid                       
+                                                         
+  Usage:                                                  
+    1. Open browser at http://localhost:${PORT}            
+    2. Upload your timeline.html                          
+    3. Search for functions or keywords                   
+    4. Copy extracted code with dependencies              
+                                                         
+╚══════════════════════════════════════════════════════════╝
+  `);
+});
+
+// Cleanup on exit
+process.on('SIGINT', () => {
+  console.log('\nCleaning up...');
+  sessions.forEach((session, id) => {
+    if (fs.existsSync(session.filePath)) fs.unlinkSync(session.filePath);
+  });
+  process.exit(0);
+});
